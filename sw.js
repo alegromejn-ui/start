@@ -1,6 +1,6 @@
 // Старт — service worker (офлайн-режим)
 // Змінюйте VERSION при кожному оновленні файлів, щоб старий кеш очищався.
-const VERSION = 'fitstart-v1';
+const VERSION = 'fitstart-v2';
 
 const CORE_FILES = [
   './',

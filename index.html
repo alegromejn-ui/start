@@ -183,8 +183,10 @@ const DAY_SHORT = ['Нд','Пн','Вт','Ср','Чт','Пт','Сб'];
 const DAY_FULL = ['неділя','понеділок','вівторок','середа','четвер','пʼятниця','субота'];
 const MONTHS = ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'];
 const MAX_LEVEL = 7, SESSIONS_PER_LEVEL = 3;
+const REST_OPTS = [30, 45, 60, 90], XREST_OPTS = [10, 15, 20, 30], RREST_OPTS = [60, 90, 120];
 
-const ORDER = ['squat','pushup','deadbug','plank'];
+// Порядок по колу: ноги → кор → руки/груди → кор (кор не йде двічі поспіль)
+const ORDER = ['squat','deadbug','pushup','plank'];
 const PUSH = {
   incline: { short: 'з підвищення', a: 'З упором на підвищення', b: 'Руки на столі, лавці чи спинці дивана. Найлегший варіант.' },
   knees:   { short: 'від колін',    a: 'Від колін',              b: 'Коліна на підлозі, тіло рівною лінією від колін до голови.' },
@@ -244,7 +246,7 @@ function cap1(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
 /* ---------- стан ---------- */
 function defaultState() {
-  return { v: 1, settings: { days: [1, 3, 5], rest: 45, push: 'knees', offset: 0, sound: true, setupDone: false }, sessions: [] };
+  return { v: 1, settings: { days: [1, 3, 5], mode: 'circuit', rest: 45, xrest: 20, roundRest: 90, push: 'knees', offset: 0, sound: true, setupDone: false }, sessions: [] };
 }
 function sanitize(raw) {
   const d = defaultState();
@@ -254,7 +256,10 @@ function sanitize(raw) {
     const days = [...new Set(s.days.map(Number).filter(x => Number.isInteger(x) && x >= 0 && x <= 6))].sort();
     if (days.length) d.settings.days = days;
   }
-  if ([30, 45, 60, 90].includes(Number(s.rest))) d.settings.rest = Number(s.rest);
+  if (['circuit', 'straight'].includes(s.mode)) d.settings.mode = s.mode;
+  if (REST_OPTS.includes(Number(s.rest))) d.settings.rest = Number(s.rest);
+  if (XREST_OPTS.includes(Number(s.xrest))) d.settings.xrest = Number(s.xrest);
+  if (RREST_OPTS.includes(Number(s.roundRest))) d.settings.roundRest = Number(s.roundRest);
   if (PUSH[s.push]) d.settings.push = s.push;
   if ([-1, 0, 1].includes(Number(s.offset))) d.settings.offset = Number(s.offset);
   d.settings.sound = s.sound !== false;
@@ -276,7 +281,10 @@ function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch
 function loadActive() {
   try {
     const a = JSON.parse(localStorage.getItem(LS_ACTIVE));
-    if (a && a.targets && a.sets && ORDER.every(id => a.targets[id] && Array.isArray(a.sets[id]))) return a;
+    if (a && a.targets && a.sets && ORDER.every(id => a.targets[id] && Array.isArray(a.sets[id]))) {
+      if (a.mode !== 'circuit') a.mode = 'straight';
+      return a;
+    }
   } catch (e) {}
   return null;
 }
@@ -396,7 +404,7 @@ function viewToday() {
     hero = `<div class="card hero done"><div class="t">Сьогодні все зроблено ✓</div>
       <div class="s">${sets} підходів за ${Math.max(1, Math.round(fin.dur / 60))} хв. Відпочивай і відновлюйся.</div></div>`;
   } else if (isPlan) {
-    hero = `<div class="card hero"><div class="t">Сьогодні тренування</div><div class="s">4 вправи · приблизно 20 хвилин разом із розминкою</div>
+    hero = `<div class="card hero"><div class="t">Сьогодні тренування</div><div class="s">${S.settings.mode === 'circuit' ? tg.squat.sets + ' кола по 4 вправи' : '4 вправи'} · приблизно 20 хвилин разом із розминкою</div>
       <div class="btn pri mt16" data-a="start" role="button">Почати тренування</div></div>`;
   } else {
     const nx = nextTrainingDay();
@@ -416,6 +424,7 @@ function viewToday() {
       <div class="sw"><div><div class="cap">Твій план</div><div class="h1" style="font-size:20px;margin-top:4px">Етап ${lvl + 1} з ${MAX_LEVEL + 1}</div></div>
       <div class="dots">${dots}</div></div>
       <div class="sub">${lvl >= MAX_LEVEL ? 'Це останній етап. Тримай темп.' : 'Після кожних 3 завершених тренувань навантаження трохи зростає.'}</div>
+      ${S.settings.mode === 'circuit' ? `<div class="sub mt8">По колу: по одному підходу кожної вправи, потім наступне коло.</div>` : ''}
       <div class="mt8">${ORDER.map(id => `<div class="row"><div class="n">${esc(exName(id))}</div><div class="v">${fmtTarget(id, tg[id])}</div></div>`).join('')}</div>
     </div>
     <p class="sub mt16" style="text-align:center">Якщо з'являється біль у суглобах чи спині, зупинись і порадься з лікарем.</p>`;
@@ -423,7 +432,17 @@ function viewToday() {
 
 /* ---------- Тренування ---------- */
 function allDone() { return ORDER.every(id => A.sets[id].length >= A.targets[id].sets); }
-function firstIncomplete() { return ORDER.find(id => A.sets[id].length < A.targets[id].sets) || ''; }
+// Наступна вправа: по одній — перша незавершена; по колу — та, де найменше підходів (за порядком ORDER)
+function firstIncomplete() {
+  const left = ORDER.filter(id => A.sets[id].length < A.targets[id].sets);
+  if (!left.length) return '';
+  if (A.mode !== 'circuit') return left[0];
+  return left.reduce((b, id) => (A.sets[id].length < A.sets[b].length ? id : b), left[0]);
+}
+function roundInfo() { // поточне коло (1-based) і загальна кількість
+  const of = Math.max(...ORDER.map(id => A.targets[id].sets));
+  return { cur: Math.min(of, Math.min(...ORDER.map(id => A.sets[id].length)) + 1), of };
+}
 function totals() {
   const tot = ORDER.reduce((s, id) => s + A.targets[id].sets, 0), dn = ORDER.reduce((s, id) => s + A.sets[id].length, 0);
   return { tot, dn };
@@ -461,7 +480,7 @@ function viewWorkout() {
     <div class="wk-top"><button class="back" data-a="exit" aria-label="Назад">${ICON.back}</button>
       <div class="tt">Тренування · етап ${A.level + 1}</div><div class="el" id="elapsed">${mmss(Math.max(0, Math.round((now() - A.startTs) / 1000)))}</div></div>
     <div class="bar"><b style="width:${pct}%"></b></div>
-    <div class="sub mt8">Підходів: ${dn} з ${tot}</div>
+    <div class="sub mt8">${A.mode === 'circuit' && !allDone() ? 'Коло ' + roundInfo().cur + ' з ' + roundInfo().of + ' · ' : ''}Підходів: ${dn} з ${tot}</div>
     <details style="margin-top:12px"><summary>Розминка (2 хв)</summary><ul>${WARM.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>
     ${ORDER.map(exCard).join('')}
     <div class="finbar">
@@ -536,8 +555,17 @@ function viewSettings() {
     <div class="card mt16"><div class="cap">Дні тренувань</div>
       <div class="chips">${dayOrder.map(d => `<button class="chip ${st.days.includes(d) ? 'on' : ''}" data-a="setday" data-d="${d}">${DAY_SHORT[d]}</button>`).join('')}</div>
       <div class="sub mt8">Між тренуваннями бажано робити день відпочинку.</div></div>
-    <div class="card mt12"><div class="cap">Відпочинок між підходами</div>
-      <div class="chips">${chips([[30, '30 с'], [45, '45 с'], [60, '60 с'], [90, '90 с']], st.rest, 'setrest', 'v')}</div></div>
+    <div class="card mt12"><div class="cap">Порядок вправ</div>
+      <div class="chips">${chips([['circuit', 'По колу'], ['straight', 'По одній вправі']], st.mode, 'setmode', 'v')}</div>
+      <div class="sub mt8">${st.mode === 'circuit'
+        ? 'По одному підходу кожної вправи, потім наступне коло. Мʼязи встигають відпочити, а тренування коротше.'
+        : 'Спершу всі підходи однієї вправи, потім наступна.'}</div></div>
+    ${st.mode === 'circuit' ? `<div class="card mt12"><div class="cap">Відпочинок між вправами</div>
+      <div class="chips">${chips(XREST_OPTS.map(x => [x, x + ' с']), st.xrest, 'setxrest', 'v')}</div>
+      <div class="cap mt16">Відпочинок між колами</div>
+      <div class="chips">${chips(RREST_OPTS.map(x => [x, x + ' с']), st.roundRest, 'setroundrest', 'v')}</div></div>`
+    : `<div class="card mt12"><div class="cap">Відпочинок між підходами</div>
+      <div class="chips">${chips(REST_OPTS.map(x => [x, x + ' с']), st.rest, 'setrest', 'v')}</div></div>`}
     <div class="card mt12"><div class="cap">Віджимання</div>
       ${Object.keys(PUSH).map(k => `<button class="opt ${st.push === k ? 'on' : ''}" data-a="setpush" data-v="${k}"><div class="a">${PUSH[k].a}</div><div class="b">${PUSH[k].b}</div></button>`).join('')}</div>
     <div class="card mt12"><div class="cap">Складність</div>
@@ -551,7 +579,7 @@ function viewSettings() {
       <textarea id="restore" class="mt12" placeholder="Встав сюди копію для відновлення" spellcheck="false"></textarea>
       <button class="btn ghost sm mt8" data-a="restore">Відновити з копії</button>
       <button class="btn danger sm mt12" data-a="wipe">Стерти всі дані</button></div>
-    <p class="sub mt16" style="text-align:center">Старт · версія 1.0</p>`;
+    <p class="sub mt16" style="text-align:center">Старт · версія 1.1</p>`;
 }
 
 /* ---------- Оверлей: таймери, налаштування старту, підсумок ---------- */
@@ -582,8 +610,11 @@ function renderOverlay() {
   } else if (T) {
     if (T.kind === 'rest') {
       const nx = nextUp();
-      html = `<div class="ovc"><div class="k">Відпочинок</div>${ringHtml(Math.max(0, Math.ceil((T.end - now()) / 1000)))}
-        <div class="nx">${nx ? 'Далі: ' + esc(exName(nx.id, A.push)) + ', підхід ' + nx.set + ' з ' + nx.of : ''}</div>
+      const circ = A.mode === 'circuit', k = circ ? (T.round ? 'Відпочинок між колами' : 'Перехід') : 'Відпочинок';
+      const nxt = !nx ? '' : circ ? 'Далі: ' + esc(exName(nx.id, A.push)) + ' · коло ' + nx.set + ' з ' + nx.of
+        : 'Далі: ' + esc(exName(nx.id, A.push)) + ', підхід ' + nx.set + ' з ' + nx.of;
+      html = `<div class="ovc"><div class="k">${k}</div>${ringHtml(Math.max(0, Math.ceil((T.end - now()) / 1000)))}
+        <div class="nx">${nxt}</div>
         <div class="btnrow"><button class="btn ghost" data-a="restadd">+15 с</button><button class="btn acc" data-a="restskip">Пропустити</button></div></div>`;
     } else if (T.kind === 'prep') {
       html = `<div class="ovc"><div class="k">Приготуйся</div>${ringHtml(Math.max(0, Math.ceil((T.end - now()) / 1000)))}
@@ -613,7 +644,7 @@ function updateRing() {
 function startWorkout() {
   if (A) { view = 'workout'; render(); return; }
   const lvl = curLevel();
-  A = { startTs: now(), level: lvl, push: S.settings.push, targets: targetsFor(lvl), sets: { squat: [], pushup: [], deadbug: [], plank: [] } };
+  A = { startTs: now(), level: lvl, mode: S.settings.mode, push: S.settings.push, targets: targetsFor(lvl), sets: { squat: [], pushup: [], deadbug: [], plank: [] } };
   draft = {}; openEx = null; saveActive();
   view = 'workout'; lockScreen(); audio(); render(); window.scrollTo(0, 0);
 }
@@ -622,9 +653,13 @@ function logSet(id, val) {
   A.sets[id].push(Math.max(1, Math.round(val)));
   draft[id] = A.sets[id][A.sets[id].length - 1];
   saveActive();
-  if (openEx === null || openEx === id) { if (A.sets[id].length >= A.targets[id].sets) openEx = null; }
+  const circ = A.mode === 'circuit';
+  if (openEx === null || openEx === id) { if (circ || A.sets[id].length >= A.targets[id].sets) openEx = null; }
   if (allDone()) { T = null; beep(988, .3); buzz([60, 40, 60]); render(); window.scrollTo(0, document.body.scrollHeight); return; }
-  startTimer('rest', S.settings.rest);
+  if (circ) {
+    const lens = ORDER.map(x => A.sets[x].length), roundEnd = Math.min(...lens) === Math.max(...lens);
+    startTimer('rest', roundEnd ? S.settings.roundRest : S.settings.xrest, { round: roundEnd });
+  } else startTimer('rest', S.settings.rest);
 }
 function startTimer(kind, secs, extra) {
   const t0 = now();
@@ -716,6 +751,10 @@ function act(a, ds) {
       S.settings.days.sort(); save(); render(); break;
     }
     case 'setrest': S.settings.rest = Number(ds.v); save(); render(); break;
+    case 'setmode': S.settings.mode = ds.v === 'straight' ? 'straight' : 'circuit'; save(); render();
+      if (A) toast('Нове тренування почнеться в цьому режимі'); break;
+    case 'setxrest': S.settings.xrest = Number(ds.v); save(); render(); break;
+    case 'setroundrest': S.settings.roundRest = Number(ds.v); save(); render(); break;
     case 'setpush': S.settings.push = ds.v; save(); render(); break;
     case 'setoffset': S.settings.offset = Number(ds.v); save(); render(); break;
     case 'togglesound': S.settings.sound = !S.settings.sound; save(); render(); break;
